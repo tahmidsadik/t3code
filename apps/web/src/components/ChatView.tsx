@@ -58,6 +58,7 @@ import {
   hasToolActivityForTurn,
   isLatestTurnSettled,
   formatElapsed,
+  inferProviderFromModel,
 } from "../session-logic";
 import { isScrollContainerNearBottom } from "../chat-scroll";
 import {
@@ -491,10 +492,16 @@ export default function ChatView({ threadId }: ChatViewProps) {
       activeThread.messages.length > 0 ||
       activeThread.session !== null),
   );
-  const lockedProvider: ProviderKind | null = hasThreadStarted
-    ? (sessionProvider ?? selectedProviderByThreadId ?? null)
-    : null;
-  const selectedProvider: ProviderKind = lockedProvider ?? selectedProviderByThreadId ?? "codex";
+  // Allow provider switching for existing threads — only lock when the
+  // session is actively running a turn so the in-progress work isn't disrupted.
+  const isSessionBusy =
+    activeThread?.session?.orchestrationStatus === "running" ||
+    activeThread?.session?.status === "connecting";
+  const lockedProvider: ProviderKind | null =
+    hasThreadStarted && sessionProvider !== null && isSessionBusy ? sessionProvider : null;
+  const inferredProvider = inferProviderFromModel(composerDraft.model ?? activeThread?.model);
+  const selectedProvider: ProviderKind =
+    lockedProvider ?? selectedProviderByThreadId ?? inferredProvider ?? "codex";
   const baseThreadModel = resolveModelSlugForProvider(
     selectedProvider,
     activeThread?.model ?? activeProject?.model ?? getDefaultModel(selectedProvider),

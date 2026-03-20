@@ -18,7 +18,15 @@ import type {
   TurnDiffSummary,
 } from "./types";
 
-export type ProviderPickerKind = ProviderKind | "claudeCode" | "cursor";
+export type ProviderPickerKind = ProviderKind | "cursor";
+
+/** Infer the provider from a model slug when no explicit provider is set. */
+export function inferProviderFromModel(model: string | null | undefined): ProviderKind | null {
+  if (!model) return null;
+  if (model.startsWith("claude-")) return "claude-code";
+  if (model.startsWith("gpt-")) return "codex";
+  return null;
+}
 
 export const PROVIDER_OPTIONS: Array<{
   value: ProviderPickerKind;
@@ -26,7 +34,7 @@ export const PROVIDER_OPTIONS: Array<{
   available: boolean;
 }> = [
   { value: "codex", label: "Codex", available: true },
-  { value: "claudeCode", label: "Claude Code", available: false },
+  { value: "claude-code", label: "Claude Code", available: true },
   { value: "cursor", label: "Cursor", available: false },
 ];
 

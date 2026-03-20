@@ -1008,6 +1008,43 @@ const make = Effect.gen(function* () {
             turnId,
             updatedAt: now,
           });
+
+          // Ensure the turn is marked as settled so the UI can send the next
+          // message. Providers that emit turn.diff.updated (e.g. Codex) already
+          // dispatch this command earlier. For git repos, CheckpointReactor
+          // handles turn.completed and dispatches the real checkpoint. For
+          // non-git workspaces (e.g. claude-code via pi-ai with no repo), this
+          // is the only path that sets latestTurn.completedAt in the projector.
+          const isGitRepo = yield* isGitRepoForThread(thread.id);
+          if (!isGitRepo && !thread.checkpoints.some((c) => c.turnId === turnId)) {
+            const turnState = runtimeTurnState(event);
+            const checkpointStatus =
+              turnState === "failed"
+                ? "error"
+                : turnState === "cancelled" || turnState === "interrupted"
+                  ? "missing"
+                  : "ready";
+            const assistantMessageId = MessageId.makeUnsafe(
+              `assistant:${event.itemId ?? event.turnId ?? event.eventId}`,
+            );
+            const maxTurnCount = thread.checkpoints.reduce(
+              (max, c) => Math.max(max, c.checkpointTurnCount),
+              0,
+            );
+            yield* orchestrationEngine.dispatch({
+              type: "thread.turn.diff.complete",
+              commandId: providerCommandId(event, "thread-turn-diff-complete-from-turn-completed"),
+              threadId: thread.id,
+              turnId,
+              completedAt: now,
+              checkpointRef: CheckpointRef.makeUnsafe(`turn-completed:${event.eventId}`),
+              status: checkpointStatus,
+              files: [],
+              assistantMessageId,
+              checkpointTurnCount: maxTurnCount + 1,
+              createdAt: now,
+            });
+          }
         }
       }
 

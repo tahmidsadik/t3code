@@ -74,7 +74,20 @@ const makeWithDatabase = (
         if (cached !== undefined) {
           return cached;
         }
-        const value = statement.columns().length > 0;
+        let value: boolean;
+        if (typeof statement.columns === "function") {
+          value = statement.columns().length > 0;
+        } else {
+          // Fallback for Node < 23.4.0 where columns() is not available.
+          // Determine if the statement is a reader by inspecting the SQL text.
+          const sql = statement.sourceSQL.trimStart().toUpperCase();
+          value =
+            sql.startsWith("SELECT") ||
+            sql.startsWith("PRAGMA") ||
+            sql.startsWith("WITH") ||
+            sql.startsWith("EXPLAIN") ||
+            /\bRETURNING\b/.test(sql);
+        }
         statementReaderCache.set(statement, value);
         return value;
       };
@@ -110,6 +123,8 @@ const makeWithDatabase = (
       const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
         Effect.flatMap(Cache.get(prepareCache, sql), (s) => runStatement(s, params, raw));
 
+      const supportsReturnArrays = typeof db.prepare("SELECT 1").setReturnArrays === "function";
+
       const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
         Effect.acquireUseRelease(
           Cache.get(prepareCache, sql),
@@ -117,9 +132,15 @@ const makeWithDatabase = (
             Effect.try({
               try: () => {
                 if (hasRows(statement)) {
-                  statement.setReturnArrays(true);
-                  // Safe to cast to array after we've setReturnArrays(true)
-                  return statement.all(...(params as any)) as unknown as ReadonlyArray<
+                  if (supportsReturnArrays) {
+                    statement.setReturnArrays(true);
+                    return statement.all(...(params as any)) as unknown as ReadonlyArray<
+                      ReadonlyArray<unknown>
+                    >;
+                  }
+                  // Node < 23.4.0: convert object rows to positional arrays.
+                  const rows = statement.all(...(params as any));
+                  return rows.map((row: any) => Object.values(row)) as ReadonlyArray<
                     ReadonlyArray<unknown>
                   >;
                 }
@@ -130,7 +151,7 @@ const makeWithDatabase = (
             }),
           (statement) =>
             Effect.sync(() => {
-              if (hasRows(statement)) {
+              if (supportsReturnArrays && hasRows(statement)) {
                 statement.setReturnArrays(false);
               }
             }),

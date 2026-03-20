@@ -39,6 +39,13 @@ type ProviderIntentEvent = Extract<
   }
 >;
 
+function inferProviderFromModel(model: string | null | undefined): ProviderKind | null {
+  if (!model) return null;
+  if (model.startsWith("claude-")) return "claude-code";
+  if (model.startsWith("gpt-")) return "codex";
+  return null;
+}
+
 function toNonEmptyProviderInput(value: string | undefined): string | undefined {
   const normalized = value?.trim();
   return normalized && normalized.length > 0 ? normalized : undefined;
@@ -206,9 +213,14 @@ const make = Effect.gen(function* () {
 
     const desiredRuntimeMode = thread.runtimeMode;
     const currentProvider: ProviderKind | undefined =
-      thread.session?.providerName === "codex" ? thread.session.providerName : undefined;
-    const preferredProvider: ProviderKind | undefined = options?.provider ?? currentProvider;
+      (thread.session?.providerName as ProviderKind | null) ?? undefined;
     const desiredModel = options?.model ?? thread.model;
+    // Infer the correct provider from the model slug when the client doesn't
+    // explicitly send one, so that e.g. "claude-opus-4-6" routes to the
+    // claude-code adapter instead of codex.
+    const inferredProvider: ProviderKind | undefined =
+      options?.provider ?? inferProviderFromModel(desiredModel) ?? undefined;
+    const preferredProvider: ProviderKind | undefined = inferredProvider ?? currentProvider;
     const effectiveCwd = resolveThreadWorkspaceCwd({
       thread,
       projects: readModel.projects,
@@ -259,7 +271,7 @@ const make = Effect.gen(function* () {
     if (existingSessionThreadId) {
       const runtimeModeChanged = thread.runtimeMode !== thread.session?.runtimeMode;
       const providerChanged =
-        options?.provider !== undefined && options.provider !== currentProvider;
+        inferredProvider !== undefined && inferredProvider !== currentProvider;
       const activeSession = yield* resolveActiveSession(existingSessionThreadId);
       const sessionModelSwitch =
         currentProvider === undefined

@@ -43,6 +43,13 @@ const ProviderRollbackConversationInput = Schema.Struct({
   numTurns: NonNegativeInt,
 });
 
+function inferProviderFromModel(model: string | null | undefined): "codex" | "claude-code" | null {
+  if (!model) return null;
+  if (model.startsWith("claude-")) return "claude-code";
+  if (model.startsWith("gpt-")) return "codex";
+  return null;
+}
+
 function toValidationError(
   operation: string,
   issue: string,
@@ -276,10 +283,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           payload: rawInput,
         });
 
+        const inferredProvider = inferProviderFromModel(parsed.model);
         const input = {
           ...parsed,
           threadId,
-          provider: parsed.provider ?? "codex",
+          provider: parsed.provider ?? inferredProvider ?? "codex",
         };
         const adapter = yield* registry.getByProvider(input.provider);
         const session = yield* adapter.startSession(input);

@@ -8,6 +8,7 @@
  *
  * @module ProviderHealthLive
  */
+import { execFileSync } from "node:child_process";
 import * as OS from "node:os";
 import type {
   ServerProviderAuthStatus,
@@ -50,6 +51,23 @@ function isCommandMissingCause(error: unknown): boolean {
     lower.includes("enoent") ||
     lower.includes("notfound")
   );
+}
+
+/**
+ * Synchronous PATH lookup. Returns `true` when the given command resolves
+ * to an executable on the system PATH.  Uses a 2 s OS-level timeout so it
+ * can never hang, unlike `ChildProcessSpawner.spawn` for missing binaries.
+ */
+function isCommandOnPath(command: string): boolean {
+  try {
+    execFileSync(process.platform === "win32" ? "where" : "which", [command], {
+      timeout: 2_000,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function detailFromResult(
@@ -273,6 +291,18 @@ export const checkCodexProviderStatus: Effect.Effect<
 > = Effect.gen(function* () {
   const checkedAt = new Date().toISOString();
 
+  // Quick synchronous PATH check to avoid a potentially-hanging spawn.
+  if (!isCommandOnPath("codex")) {
+    return {
+      provider: CODEX_PROVIDER,
+      status: "error" as const,
+      available: false,
+      authStatus: "unknown" as const,
+      checkedAt,
+      message: "Codex CLI (`codex`) is not installed or not on PATH.",
+    };
+  }
+
   // Probe 1: `codex --version` — is the CLI reachable?
   const versionProbe = yield* runCodexCommand(["--version"]).pipe(
     Effect.timeoutOption(DEFAULT_TIMEOUT_MS),
@@ -392,16 +422,67 @@ export const checkCodexProviderStatus: Effect.Effect<
 
 // ── Layer ───────────────────────────────────────────────────────────
 
+const checkClaudeCodeProviderStatus: Effect.Effect<ServerProviderStatus, never, never> =
+  Effect.sync(() => {
+    const checkedAt = new Date().toISOString();
+    const hasApiKey =
+      (typeof process.env.ANTHROPIC_API_KEY === "string" &&
+        process.env.ANTHROPIC_API_KEY.trim().length > 0) ||
+      (typeof process.env.ANTHROPIC_OAUTH_TOKEN === "string" &&
+        process.env.ANTHROPIC_OAUTH_TOKEN.trim().length > 0);
+    return {
+      provider: "claude-code",
+      status: hasApiKey ? ("ready" as const) : ("warning" as const),
+      available: true,
+      authStatus: hasApiKey ? ("authenticated" as const) : ("unknown" as const),
+      checkedAt,
+      ...(hasApiKey
+        ? {}
+        : {
+            message:
+              "ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN environment variable is not set. Set one to use Claude Code.",
+          }),
+    } satisfies ServerProviderStatus;
+  });
+
+/** Overall safety-net timeout for the health-check fiber join (ms). */
+const HEALTH_CHECK_DEADLINE_MS = DEFAULT_TIMEOUT_MS * 2 + 2_000; // 10 s
+
 export const ProviderHealthLive = Layer.effect(
   ProviderHealth,
   Effect.gen(function* () {
-    const codexStatusFiber = yield* checkCodexProviderStatus.pipe(
-      Effect.map(Array.of),
-      Effect.forkScoped,
-    );
+    const statusesFiber = yield* Effect.all([
+      checkCodexProviderStatus,
+      checkClaudeCodeProviderStatus,
+    ]).pipe(Effect.forkScoped);
 
     return {
-      getStatuses: Fiber.join(codexStatusFiber),
+      getStatuses: Fiber.join(statusesFiber).pipe(
+        Effect.timeoutOption(HEALTH_CHECK_DEADLINE_MS),
+        Effect.map(
+          Option.getOrElse(() => {
+            const checkedAt = new Date().toISOString();
+            return [
+              {
+                provider: CODEX_PROVIDER,
+                status: "error" as const,
+                available: false,
+                authStatus: "unknown" as const,
+                checkedAt,
+                message: "Codex CLI health check timed out.",
+              },
+              {
+                provider: "claude-code",
+                status: "warning" as const,
+                available: true,
+                authStatus: "unknown" as const,
+                checkedAt,
+                message: "Provider health check timed out.",
+              },
+            ] satisfies ReadonlyArray<ServerProviderStatus>;
+          }),
+        ),
+      ),
     } satisfies ProviderHealthShape;
   }),
 );

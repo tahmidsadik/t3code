@@ -20,6 +20,8 @@ const RuntimeEventRawSource = Schema.Literals([
   "codex.app-server.request",
   "codex.eventmsg",
   "codex.sdk.thread-event",
+  "claude-code.sdk.message",
+  "claude-code.sdk.status",
 ]);
 export type RuntimeEventRawSource = typeof RuntimeEventRawSource.Type;
 
